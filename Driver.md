@@ -61,12 +61,21 @@ pub trait Driver {
 
 ### 3. `AdaptiveFlowDriver` (`"AdaptiveFlow"`)
 
-- **Strategy**: congestion-aware outward-flow controller designed for high-density multi-lane roundabouts. Composed of `AdaptiveFlowConfig` (tunable thresholds) and `LaneFlowTracker` (per-car EMA telemetry & backoff state).
-- **Key mechanisms**:
-  1. **No inward rush**: never switches inward into smaller-radius, lower-capacity lanes.
-  2. **Exit-only outer lane (lane 0)**: a car on `lane > 0` switches out to exit only when `|(car.dst / car.pos).arg()| <= 0.95 * DIST_ALLOW / r_lanes[0]` (triggered automatically after `Car::update` snaps crossing cars to `dst.arg()`). When it reaches lane 0, `car.finished()` is immediately true, so once initial lane-0 cars clear, lane 0 stays free of `Straight` traffic and never triggers `StraightFirst` switch collisions.
-  3. **Congestion-triggered outward evacuation**: on inner lanes (`lane >= 2`), after `min_stay_before_evac = 1.0`, `LaneFlowTracker` checks EMA stop ratio (`>= 0.45`) and effective velocity ratio (`<= 0.35 * car.vel`). Congested cars probe `SWITCH_OUT` toward wider intermediate lanes (`lane - 1 >= 1`), never cluttering lane 0.
-  4. **Exponential probe backoff**: if an evacuation probe is rejected (`Action::Stop` due to outer-lane traffic), the car backs off (`0.5s` doubling up to `4.0s`) and resumes `Action::Straight` so it does not block its current lane.
+`AdaptiveFlowDriver` is a congestion-aware outward-flow controller composed of `AdaptiveFlowConfig` (tunable thresholds) and `LaneFlowTracker` (per-car EMA telemetry & backoff state). It was designed specifically to overcome the failure modes that prevent `ShortestDistDriver` and `ShortestTimeDriver` from completing high-density scenarios like `test_jsons/rand_3000_8_6..1.json`.
+
+#### Problems Solved by `AdaptiveFlowDriver`
+
+| Problem in High-Density Roundabouts | Why Prior Drivers Fail | How `AdaptiveFlowDriver` Solves It |
+| --- | --- | --- |
+| **Inner-lane capacity gridlock** | `ShortestDistDriver` sends ~68% of cars (`theta > 2.0`) to the innermost lane (`r = 1`, circumference `6.28`), below the `Σ v_i · MIN_UPDATE_TICK ≈ 20.87` minimum arc length for 3,000 cars, freezing >2,100 cars permanently. | Never switches inward. On inner lanes (`lane >= 2`), `LaneFlowTracker` detects congestion (EMA stop ratio `>= 0.45` or effective speed `<= 0.35 * car.vel` after `1.0s`) and evacuates cars outward to wider lanes (`r = 5`, circumference `31.42 > 20.87`). |
+| **`StraightFirst` exit-lane starvation** | Cars entering lane 0 before reaching `dst` (`ShortestTimeDriver`, or `ShortestDistDriver` exiting at `THETA_ALLOW`) travel `Straight` on lane 0 and block lane-1 cars from switching out under `StraightFirst`. | Treats lane 0 as **exit-only**: cars on `lane > 0` only exit into lane 0 when aligned within `0.95 * DIST_ALLOW / r_lanes[0]` of `dst` (after `Car::update` snaps them to `dst.arg()`). They finish on arrival at lane 0 without ever going `Straight` there, leaving lane 0 completely clear after initial drainage. |
+| **Queue stalling from rejected switches** | Continuously retrying `SWITCH_OUT` against a flowing outer lane forces the switching car to `Stop` every tick, blocking trailing cars on its own lane. | Congestion-evacuation probes apply **exponential backoff** (`0.5s` doubling up to `4.0s`) whenever a probe is rejected (`Action::Stop`), immediately resuming `Straight` flow until the next probe window. |
+| **Exit overshooting & mid-switch aborts** | Dwell timers (`ShortestTimeDriver`'s `MIN_STAY = 5.0`) can push cars past their exit, while float drift during radial motion can flip stateless boundary checks mid-switch. | Enforces `continue_in_progress_switch` first on every tick, and gives exit-aligned `SWITCH_OUT` strict priority over congestion evacuation and dwell timers so cars never miss an exit or violate the straight-while-switching policy. |
+
+#### Trajectory Impact (`rand_3000_8_6..1.json`)
+
+- **Inner-lane evacuation**: lanes `2..5` drain outward into wider lane 1 within the first ~`100s` (versus `2,146` cars permanently trapped on lane 5 under `ShortestDistDriver`).
+- **Clear exit lane**: once initial lane-0 cars exit (~`t = 200s`), lane 0 remains at `0` active cars while lane 1 drains steadily at `~4.7–4.9 cars/s`, finishing all `3000/3000` cars at `t = 636.99` (and `t = 687.08` under `SwitchFirst`).
 
 ## Benchmark Comparison
 
