@@ -14,10 +14,12 @@ use std::rc::Rc;
 
 mod common;
 pub mod drivers;
+pub mod profile;
 pub mod setting;
 
 use common::{Action, Shared, THETA_ALLOW, unwrap_theta};
 pub use drivers::{Driver, DriverFactory};
+pub use profile::{ActionCounts, SimProfile, TickSnapshot};
 pub use setting::RoundaboutSimSetting;
 use setting::SwitchPolicy;
 
@@ -81,6 +83,8 @@ pub struct RoundaboutSim {
     pub t: f32, // current time,
     pub setting: RoundaboutSimSetting,
     pub finished_cars: Vec<Shared<Car>>,
+    pub profile: SimProfile,
+    pub verbose: bool,
     cars: Vec<Shared<Car>>,
     drivers: HashMap<usize, Box<dyn Driver>>,
 }
@@ -120,13 +124,20 @@ impl RoundaboutSim {
             cars.push(car);
             drivers.insert(id, driver);
         }
+        let total_cars = cars.len();
+        let num_lanes = setting.r_lanes.len();
         Some(RoundaboutSim {
             t: 0.0,
             setting,
             cars,
             drivers,
             finished_cars: vec![],
+            profile: SimProfile::new(total_cars, num_lanes),
+            verbose: true,
         })
+    }
+    pub fn set_verbose(&mut self, verbose: bool) {
+        self.verbose = verbose;
     }
     pub fn from_json_with_driver(
         filename: &str,
@@ -153,15 +164,20 @@ impl RoundaboutSim {
         // TODO: Now is O(n lgn)
         self.cars
             .sort_by_key(|car| OrderedFloat(car.borrow().pos.arg()));
+        let mut lane_counts = vec![0usize; setting.r_lanes.len()];
         for car in &self.cars {
-            let same_lane = by_lane.entry(car.borrow().lane).or_insert(vec![]);
+            let lane = car.borrow().lane;
+            lane_counts[lane] += 1;
+            let same_lane = by_lane.entry(lane).or_insert(vec![]);
             same_lane.push(car.clone());
         }
         let mut tick = setting.tick;
+        let mut requested_actions = Vec::with_capacity(self.cars.len());
         // every car determines its action
         for car in &self.cars {
             let car_ref = &mut car.borrow_mut();
             let action = self.drivers[&car_ref.id].drive(car_ref, self.t, setting);
+            requested_actions.push(action);
             car_ref.set_action(action);
         }
         // Staight action while a car is switching is not allowed
@@ -315,18 +331,25 @@ impl RoundaboutSim {
         // TODO: Another chance for changing their actions?
         // update phase
         let mut next_cars = vec![];
+        let mut tick_stops = 0usize;
         let n_cars = self.finished_cars.len() + self.cars.len();
-        for car in &self.cars {
+        for (idx, car) in self.cars.iter().enumerate() {
             let car_id = car.borrow().id;
-            {
+            let granted = {
                 let car_ref = &mut car.borrow_mut();
+                let granted = car_ref.action;
                 car_ref.update(tick, setting);
                 if let Some(driver) = self.drivers.get_mut(&car_id) {
                     driver.update(car_ref, self.t, setting);
                 }
-            }
-            match car.borrow().action {
-                Action::Stop => {}
+                granted
+            };
+            self.profile
+                .record_action_pair(requested_actions[idx], granted);
+            match granted {
+                Action::Stop => {
+                    tick_stops += 1;
+                }
                 _ => {
                     has_progress = true;
                 }
@@ -334,32 +357,37 @@ impl RoundaboutSim {
             if car.borrow().finished() {
                 self.finished_cars.push(car.clone());
                 self.drivers.remove(&car_id);
+                self.profile.record_finish(self.t);
                 has_progress = true;
-                println!(
-                    "Car {} finishes at time {}, ({} / {n_cars})",
-                    car_id,
-                    self.t,
-                    self.finished_cars.len()
-                );
+                if self.verbose {
+                    println!(
+                        "Car {} finishes at time {}, ({} / {n_cars})",
+                        car_id,
+                        self.t,
+                        self.finished_cars.len()
+                    );
+                }
             } else {
                 next_cars.push(car.clone());
             }
         }
         self.cars = next_cars;
+        self.profile.record_tick(
+            self.t,
+            tick,
+            &lane_counts,
+            self.cars.len(),
+            self.finished_cars.len(),
+            tick_stops,
+        );
         let all_finished = self.cars.is_empty();
         assert!(
             has_progress || all_finished,
             "everyone stops but not finished"
         );
-        if all_finished {
+        if all_finished && self.verbose {
             println!("===== simulation finished in: {} =====", self.t);
-        } else {
-            /*
-            println!("===== t: {} (+{}) =====", self.t, tick);
-            for car in &self.cars {
-                println!("{:?}", car.borrow());
-            }
-            */
+            println!("===== profile: {} =====", self.profile.format_summary());
         }
         all_finished
     }
