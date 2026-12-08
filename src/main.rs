@@ -4,7 +4,11 @@ use roundabout_sim::*;
 use std::env;
 
 fn help() {
-    println!("     : cargo run --bin roundabout_sim -- <path_to_json>");
+    println!("usage: cargo run --bin roundabout_sim -- <path_to_json>");
+    println!("usage: cargo run --bin roundabout_sim -- gen_circular <n_cars>");
+    println!(
+        "usage: cargo run --bin roundabout_sim -- gen_random <n_cars> <n_inter> <r_lanes[0]> <r_lanes[1]> ..."
+    );
 }
 
 #[macroquad::main("Roundabout")]

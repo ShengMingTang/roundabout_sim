@@ -1,37 +1,88 @@
 # Roundabout Simulation Project
-Simulation of cars running on a multi-lane roundabout.
-## Rules
-1. There are 3 actions
-    1. Stop: stay still in the current tick
-    1. Straight: go straight
-    1. Switch(i32): Switch inward (switching to higher index lane) or outward (switching to lower index lane). Switching is conducted radially.
-## Collision Check
-1. Switch collision: the switching car is switching to next lane, called the target point, and the target point falls onto the arc that is going to be occupied by another one going straight with some update time. One of them will be rejected according to *switch_policy*
-1. Straight collision: one car going straight and is going to collide (overlap) with another one in front of the former. The former's straight action will be rejected or truncated (not allowed to advance that much) if the advancing distance is too small
-# Configuration
-``` json
-{
-    "n_inter": 2, // number of entrance/exit evenly spaced at a roundabout, 0th is placed at theta 0
 
-    // radius of lanes
-    // index 0 means the outermost one, values must be in decreasing order
+Simulation of cars running on a multi-lane roundabout.
+
+## Rules
+
+1. There are 3 actions:
+   1. `Stop`: stay still in the current tick.
+   2. `Straight`: advance counter-clockwise along the current lane; crossing `dst` snaps the car to `dst.arg()`.
+   3. `Switch(i32)`: switch radially inward (`+1`, higher lane index / smaller radius) or outward (`-1`, lower lane index / larger radius).
+2. A car finishes and exits the simulation when it reaches lane `0` within `DIST_ALLOW` (`1e-2`) of its destination `dst`.
+3. **Straight-while-switching policy**: a car that is partway between lanes (`!is_on_lane`) cannot choose `Straight`; drivers must complete an in-progress radial switch before going straight again.
+
+## Collision Checks
+
+1. **Straight collision**: when a car going `Straight` would collide with the car ahead on the same lane, the tick is truncated to the time-to-collision, or the following car is forced to `Stop` if that time is `<= MIN_UPDATE_TICK` (`1e-2`).
+2. **Switch collision**: when a switching car targets a point in an adjacent lane that conflicts with a car going `Straight` on that lane, either the switching car (`StraightFirst`, default) or the straight car (`SwitchFirst`) is forced to `Stop` according to `switch_policy`.
+3. **Side collision**: when two nearby cars (within `THETA_ALLOW / 2`) on the same lane switch in the same radial direction, the trailing car's tick is truncated or forced to `Stop` to prevent radial overlap.
+
+## Configuration
+
+```json
+{
+    "n_inter": 2,
     "r_lanes": [1.0],
-    "switch_policy": "StraightFirst|SwitchFirst", // when cars are about to collide with each other, specify which can go
-    "tick": 0.1, // simulation granularity
+    "switch_policy": "StraightFirst",
+    "driver": "ShortestDist",
+    "tick": 0.1,
     "init": {
-        "0": { // id
-            "dst": 1, // destination
-            "vel": 1.0, // velocity
-            "lane": 0, // initial lane, index to r_lanes
-            "theta": 0.0 // in radian
+        "0": {
+            "dst": 1,
+            "vel": 1.0,
+            "lane": 0,
+            "theta": 0.0,
+            "driver": "AdaptiveFlow"
         }
     }
 }
 ```
-# Demo
-``` $ cargo run --bin roundabout_sim -- <path_to_json> ``` for running one configuration with rendering
 
-``` $ cargo run -- headless <path_to_json> ``` for running one configuration in pure text
+- `n_inter`: number of evenly spaced entrances/exits (`0` is at `theta = 0`).
+- `r_lanes`: radii of each lane in strictly decreasing order; index `0` is the outermost (exit) lane.
+- `switch_policy`: `"StraightFirst"` (default) or `"SwitchFirst"`.
+- `driver` (optional, top-level or per-car inside `init`): `"ShortestDist"` (default), `"ShortestTime"`, or `"AdaptiveFlow"`. See [Driver.md](Driver.md) for driver design details and benchmarks.
+- `tick`: maximum simulation step size.
 
-# Todo
-1. Draw roundabout, cars (with action)
+## Running
+
+Because this crate defines multiple binaries (`roundabout_sim`, `headless`, `experiment`), always specify `--bin <name>`:
+
+### Rendering (GUI)
+```bash
+cargo run --bin roundabout_sim -- <path_to_json>
+```
+
+### Headless (CLI + profiling summary)
+```bash
+cargo run --bin headless -- <path_to_json>
+# For large cases (e.g. 3000 cars), use --release:
+cargo run --release --bin headless -- test_jsons/rand_300_8_5..1.json
+```
+
+### Generating Scenarios
+```bash
+cargo run --bin headless -- gen_circular <n_cars>
+cargo run --bin headless -- gen_random <n_cars> <n_inter> <r_lanes[0]> <r_lanes[1]> ...
+```
+
+### Driver Comparison Experiments
+```bash
+# Default suite (rand_30, rand_300, rand_3000_8_6..1, rand_3000_8_6..1_switch)
+cargo run --release --bin experiment
+
+# Custom drivers, time limits, scenarios, and JSON report export
+cargo run --release --bin experiment -- \
+  --drivers ShortestDist,ShortestTime,AdaptiveFlow \
+  --max-t 3000 --wall-limit 45 --json results.json \
+  test_jsons/rand_3000_8_6..1.json
+```
+
+### Tests
+```bash
+# Fast unit and integration suite
+cargo test
+
+# Full stress tests (includes test_jsons/rand_3000_8_6..1.json)
+cargo test --release -- --ignored
+```

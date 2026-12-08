@@ -4,9 +4,11 @@ use roundabout_sim::*;
 use std::env;
 
 fn help() {
-    println!("     : cargo run -- <path_to_json>");
-    println!("usage: cargo run -- gen_circular <n_cars>");
-    println!("usage: cargo run -- gen_random <n_cars> <n_inter> <r_lanes[0]> <r_lanes[1]> ...");
+    println!("usage: cargo run --bin headless -- <path_to_json>");
+    println!("usage: cargo run --bin headless -- gen_circular <n_cars>");
+    println!(
+        "usage: cargo run --bin headless -- gen_random <n_cars> <n_inter> <r_lanes[0]> <r_lanes[1]> ..."
+    );
 }
 
 fn main() {
