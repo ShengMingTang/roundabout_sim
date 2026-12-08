@@ -178,3 +178,77 @@ fn adaptive_flow_passes_rand_3000_hard_cases() {
     assert_eq!(switch.finished_cars.len(), 3000);
     assert!(switch.t < 1000.0);
 }
+
+#[test]
+fn drivers_do_not_abort_on_mid_switch_boundary_drift() {
+    let dst_theta = 2.0 * PI * 7.0 / 8.0;
+    let theta_allow = 1e-2 * PI;
+    for driver in ["ShortestDist", "AdaptiveFlow"] {
+        let jobj = object! {
+            n_inter: 8,
+            tick: 0.1,
+            r_lanes: [6.0, 5.0, 4.0, 3.0, 2.0, 1.0],
+            switch_policy: "SwitchFirst",
+            driver: driver,
+            init: {
+                "207": {
+                    vel: 0.34743017,
+                    lane: 1,
+                    dst: 7,
+                    theta: dst_theta - theta_allow + 1e-7,
+                },
+                "208": {
+                    vel: 0.5,
+                    lane: 1,
+                    dst: 7,
+                    theta: dst_theta - 2.0 - 1e-7,
+                },
+            },
+        };
+        let setting = RoundaboutSimSetting::new(&jobj).unwrap();
+        let mut sim = RoundaboutSim::new(setting, &jobj).unwrap();
+        sim.set_verbose(false);
+        let mut finished = false;
+        while sim.t < 200.0 && !finished {
+            finished |= sim.update();
+        }
+        assert!(finished, "driver {driver} did not finish");
+        assert_eq!(
+            sim.finished_cars.len(),
+            2,
+            "driver {driver} aborted early due to straight-while-switching"
+        );
+    }
+}
+
+#[test]
+fn shortest_time_does_not_abort_mid_switch() {
+    let jobj = object! {
+        n_inter: 8,
+        tick: 0.1,
+        r_lanes: [6.0, 5.0, 4.0],
+        switch_policy: "SwitchFirst",
+        driver: "ShortestTime",
+        init: {
+            "0": {
+                vel: 0.35,
+                lane: 1,
+                dst: 7,
+                theta: 2.0 * PI * 7.0 / 8.0 - 0.0314159,
+            },
+        },
+    };
+    let setting = RoundaboutSimSetting::new(&jobj).unwrap();
+    let mut sim = RoundaboutSim::new(setting, &jobj).unwrap();
+    sim.set_verbose(false);
+    for _ in 0..500 {
+        if sim.update() {
+            assert_eq!(
+                sim.finished_cars.len(),
+                1,
+                "ShortestTime aborted early due to straight-while-switching"
+            );
+            return;
+        }
+    }
+}
