@@ -21,7 +21,7 @@ pub use drivers::{Driver, DriverFactory};
 pub use setting::RoundaboutSimSetting;
 use setting::SwitchPolicy;
 
-const DIST_ALLOW: f32 = 1e-2;
+pub(crate) const DIST_ALLOW: f32 = 1e-2;
 const MIN_UPDATE_TICK: f32 = 1e-2;
 
 #[derive(Debug)]
@@ -82,7 +82,7 @@ pub struct RoundaboutSim {
     pub setting: RoundaboutSimSetting,
     pub finished_cars: Vec<Shared<Car>>,
     cars: Vec<Shared<Car>>,
-    drivers: Vec<Box<dyn Driver>>,
+    drivers: HashMap<usize, Box<dyn Driver>>,
 }
 
 impl RoundaboutSim {
@@ -93,14 +93,15 @@ impl RoundaboutSim {
         let jinit = &jobj["init"];
         let jdriver = &jobj["driver"];
         let mut cars = vec![];
-        let mut drivers = vec![];
+        let mut drivers = HashMap::new();
         for (key, value) in jinit.entries() {
+            let id = key.parse().ok()?;
             let lane = value["lane"].as_usize()?;
             let r = *setting.r_lanes.get(lane)?;
             let theta = value["theta"].as_f32()?;
             assert!(lane < setting.r_lanes.len());
-            cars.push(Rc::new(RefCell::new(Car {
-                id: key.parse().ok()?,
+            let car = Rc::new(RefCell::new(Car {
+                id,
                 pos: Complex::from_polar(r, theta),
                 vel: value["vel"].as_f32()?,
                 lane,
@@ -109,15 +110,15 @@ impl RoundaboutSim {
                     2.0 * PI / (setting.n_inter as f32) * value["dst"].as_f32()?,
                 ),
                 action: Action::Straight,
-            })));
-            if value.has_key("driver") {
-                drivers.push(DriverFactory::make_boxed_from_json(&value["driver"]));
+            }));
+            let mut driver = if value.has_key("driver") {
+                DriverFactory::make_boxed_from_json(&value["driver"])
             } else {
-                drivers.push(DriverFactory::make_boxed_from_json(jdriver));
-            }
-        }
-        for (i, driver) in drivers.iter_mut().enumerate() {
-            driver.init(&cars[i].borrow(), &setting);
+                DriverFactory::make_boxed_from_json(jdriver)
+            };
+            driver.init(&car.borrow(), &setting);
+            cars.push(car);
+            drivers.insert(id, driver);
         }
         Some(RoundaboutSim {
             t: 0.0,
@@ -127,12 +128,21 @@ impl RoundaboutSim {
             finished_cars: vec![],
         })
     }
-    fn from_json(filename: &str) -> Option<RoundaboutSim> {
+    pub fn from_json_with_driver(
+        filename: &str,
+        driver_override: Option<&str>,
+    ) -> Option<RoundaboutSim> {
         let contents = fs::read_to_string(filename).expect("File not found");
-        let jobj = json::parse(&contents).expect("file format error");
+        let mut jobj = json::parse(&contents).expect("file format error");
+        if let Some(driver_name) = driver_override {
+            jobj["driver"] = JsonValue::from(driver_name);
+        }
         let settings = RoundaboutSimSetting::new(&jobj).expect("some required key not specified");
         let sim = RoundaboutSim::new(settings, &jobj).expect("init cars format error");
         Some(sim)
+    }
+    fn from_json(filename: &str) -> Option<RoundaboutSim> {
+        RoundaboutSim::from_json_with_driver(filename, None)
     }
     /**
      * return a bool indicating finished
@@ -149,9 +159,9 @@ impl RoundaboutSim {
         }
         let mut tick = setting.tick;
         // every car determines its action
-        for (i, car) in self.cars.iter().enumerate() {
+        for car in &self.cars {
             let car_ref = &mut car.borrow_mut();
-            let action = { self.drivers[i].drive(car_ref, self.t, setting) };
+            let action = self.drivers[&car_ref.id].drive(car_ref, self.t, setting);
             car_ref.set_action(action);
         }
         // Staight action while a car is switching is not allowed
@@ -306,11 +316,14 @@ impl RoundaboutSim {
         // update phase
         let mut next_cars = vec![];
         let n_cars = self.finished_cars.len() + self.cars.len();
-        for (i, car) in self.cars.iter().enumerate() {
+        for car in &self.cars {
+            let car_id = car.borrow().id;
             {
                 let car_ref = &mut car.borrow_mut();
                 car_ref.update(tick, setting);
-                self.drivers[i].update(car_ref, self.t, setting);
+                if let Some(driver) = self.drivers.get_mut(&car_id) {
+                    driver.update(car_ref, self.t, setting);
+                }
             }
             match car.borrow().action {
                 Action::Stop => {}
@@ -320,10 +333,11 @@ impl RoundaboutSim {
             };
             if car.borrow().finished() {
                 self.finished_cars.push(car.clone());
+                self.drivers.remove(&car_id);
                 has_progress = true;
                 println!(
                     "Car {} finishes at time {}, ({} / {n_cars})",
-                    car.borrow().id,
+                    car_id,
                     self.t,
                     self.finished_cars.len()
                 );
@@ -401,6 +415,15 @@ impl RoundaboutSim {
             _ => f32::MAX,
         }
     }
+}
+
+pub fn sim_run_with_driver(filename: &str, max_t: f32, driver_name: &str) -> Option<RoundaboutSim> {
+    let mut sim = RoundaboutSim::from_json_with_driver(filename, Some(driver_name))?;
+    let mut finished = false;
+    while (sim.t < max_t || max_t < 0.0) && !finished {
+        finished |= sim.update();
+    }
+    if finished { Some(sim) } else { None }
 }
 
 pub fn sim_run(filename: &str, max_t: f32) -> Option<RoundaboutSim> {
