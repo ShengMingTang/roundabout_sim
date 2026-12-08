@@ -122,8 +122,9 @@ mod tests {
     fn long_test() {
         sim_run("test_jsons/rand_30_4_5..1.json", 3000.0).unwrap();
         sim_run("test_jsons/rand_300_8_5..1.json", 3000.0).unwrap();
-        // This 3000 cannot pass, everyone is at inner most lane when drivers are
-        // ShortestDistDriver
-        // sim_run("test_jsons/rand_3000_8_6..1.json", 3000.0).unwrap();
+        // ShortestDistDriver deadlocks on lane 5 for rand_3000; AdaptiveFlow passes it.
+        let sim = sim_run_with_driver("test_jsons/rand_3000_8_6..1.json", 3000.0, "AdaptiveFlow")
+            .unwrap();
+        assert_eq!(sim.finished_cars.len(), 3000);
     }
 }
