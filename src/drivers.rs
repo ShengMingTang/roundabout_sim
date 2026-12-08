@@ -2,9 +2,19 @@ use crate::common::is_on_lane;
 use crate::common::{Action, THETA_ALLOW, unwrap_theta};
 use crate::common::{SWITCH_IN, SWITCH_OUT};
 use crate::{Car, DIST_ALLOW, RoundaboutSimSetting};
-use core::f32;
 use json::JsonValue;
 use num_complex::Complex;
+
+fn continue_in_progress_switch(car: &Car, setting: &RoundaboutSimSetting) -> Option<Action> {
+    let r_lane = setting.r_lanes[car.lane];
+    if is_on_lane(&car.pos, r_lane) {
+        None
+    } else if car.pos.norm() > r_lane {
+        Some(SWITCH_OUT)
+    } else {
+        Some(SWITCH_IN)
+    }
+}
 
 pub trait Driver {
     fn init(&mut self, _car: &Car, _setting: &RoundaboutSimSetting) {}
@@ -56,11 +66,15 @@ impl DriverFactory {
 
 impl Driver for ShortestDistDriver {
     fn drive(&self, car: &Car, _ts: f32, setting: &RoundaboutSimSetting) -> Action {
-        let rem_theta = (car.dst / car.pos).to_polar().1.abs(); // remaining
         if car.finished() {
             // finished
-            Action::Stop
-        } else if car.lane > 0 && rem_theta <= THETA_ALLOW {
+            return Action::Stop;
+        }
+        if let Some(switch_action) = continue_in_progress_switch(car, setting) {
+            return switch_action;
+        }
+        let rem_theta = (car.dst / car.pos).to_polar().1.abs(); // remaining
+        if car.lane > 0 && rem_theta <= THETA_ALLOW {
             // switch out
             SWITCH_OUT
         } else {
@@ -100,9 +114,13 @@ impl Driver for ShortestTimeDriver {
          * Choose the lane that gives the earlies arrival time
          * Discard lane vel record that are too long ago
          */
-        if ts - self.lane_last_ts[car.lane] < SHORTEST_TIME_DRIVER_MIN_STAY
-            && is_on_lane(&car.pos, setting.r_lanes[car.lane])
-        {
+        if car.finished() {
+            return Action::Stop;
+        }
+        if let Some(switch_action) = continue_in_progress_switch(car, setting) {
+            return switch_action;
+        }
+        if ts - self.lane_last_ts[car.lane] < SHORTEST_TIME_DRIVER_MIN_STAY {
             return Action::Straight;
         }
         let mut min_time = f32::INFINITY;
@@ -123,15 +141,7 @@ impl Driver for ShortestTimeDriver {
         } else if min_lane > car.lane {
             SWITCH_IN
         } else {
-            // min_kane == car.lane
-            if is_on_lane(&car.pos, setting.r_lanes[car.lane]) {
-                Action::Straight
-            } else if car.pos.norm() > setting.r_lanes[car.lane] {
-                // halfway switching out, continue
-                SWITCH_OUT
-            } else {
-                SWITCH_IN
-            }
+            Action::Straight
         }
     }
     fn update(&mut self, car: &Car, ts: f32, setting: &RoundaboutSimSetting) {
@@ -312,14 +322,6 @@ impl AdaptiveFlowDriver {
         }
     }
 
-    fn complete_in_progress_switch(car: &Car, r_lane: f32) -> Action {
-        if car.pos.norm() > r_lane {
-            SWITCH_OUT
-        } else {
-            SWITCH_IN
-        }
-    }
-
     fn is_exit_aligned(car: &Car, setting: &RoundaboutSimSetting, tol_factor: f32) -> bool {
         let exit_theta_tol = (DIST_ALLOW * tol_factor) / setting.r_lanes[0];
         (car.dst / car.pos).arg().abs() <= exit_theta_tol
@@ -348,9 +350,8 @@ impl Driver for AdaptiveFlowDriver {
         if car.finished() {
             return Action::Stop;
         }
-        let r_lane = setting.r_lanes[car.lane];
-        if !is_on_lane(&car.pos, r_lane) {
-            return Self::complete_in_progress_switch(car, r_lane);
+        if let Some(switch_action) = continue_in_progress_switch(car, setting) {
+            return switch_action;
         }
         self.decide_on_lane(car, ts, setting)
     }
