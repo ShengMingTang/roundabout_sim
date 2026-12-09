@@ -1,10 +1,12 @@
 mod adaptive_flow;
+mod express_flow;
 mod shortest_dist;
 mod shortest_time;
 
 use crate::common::{Action, SWITCH_IN, SWITCH_OUT, is_on_lane};
 use crate::{Car, RoundaboutSimSetting};
 use adaptive_flow::AdaptiveFlowDriver;
+use express_flow::ExpressFlowDriver;
 use json::JsonValue;
 use shortest_dist::ShortestDistDriver;
 use shortest_time::ShortestTimeDriver;
@@ -41,6 +43,9 @@ impl DriverFactory {
     fn make_adaptive_flow_driver_boxed() -> Box<dyn Driver> {
         Box::new(AdaptiveFlowDriver::new())
     }
+    fn make_express_flow_driver_boxed() -> Box<dyn Driver> {
+        Box::new(ExpressFlowDriver::new())
+    }
     fn make_default_driver_boxed() -> Box<dyn Driver> {
         DriverFactory::make_shortest_dist_driver_boxed()
     }
@@ -49,6 +54,7 @@ impl DriverFactory {
             Some("ShortestDist") => DriverFactory::make_shortest_dist_driver_boxed(),
             Some("ShortestTime") => DriverFactory::make_shortest_time_driver_boxed(),
             Some("AdaptiveFlow") => DriverFactory::make_adaptive_flow_driver_boxed(),
+            Some("ExpressFlow") => DriverFactory::make_express_flow_driver_boxed(),
             _ => DriverFactory::make_default_driver_boxed(),
         }
     }
