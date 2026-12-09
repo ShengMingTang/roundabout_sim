@@ -1,0 +1,55 @@
+mod adaptive_flow;
+mod shortest_dist;
+mod shortest_time;
+
+use crate::common::{Action, SWITCH_IN, SWITCH_OUT, is_on_lane};
+use crate::{Car, RoundaboutSimSetting};
+use adaptive_flow::AdaptiveFlowDriver;
+use json::JsonValue;
+use shortest_dist::ShortestDistDriver;
+use shortest_time::ShortestTimeDriver;
+
+pub(crate) fn continue_in_progress_switch(
+    car: &Car,
+    setting: &RoundaboutSimSetting,
+) -> Option<Action> {
+    let r_lane = setting.r_lanes[car.lane];
+    if is_on_lane(&car.pos, r_lane) {
+        None
+    } else if car.pos.norm() > r_lane {
+        Some(SWITCH_OUT)
+    } else {
+        Some(SWITCH_IN)
+    }
+}
+
+pub trait Driver {
+    fn init(&mut self, _car: &Car, _setting: &RoundaboutSimSetting) {}
+    fn drive(&self, car: &Car, _ts: f32, setting: &RoundaboutSimSetting) -> Action;
+    fn update(&mut self, _car: &Car, _ts: f32, _setting: &RoundaboutSimSetting) {}
+}
+
+pub struct DriverFactory {}
+
+impl DriverFactory {
+    fn make_shortest_dist_driver_boxed() -> Box<dyn Driver> {
+        Box::new(ShortestDistDriver::new())
+    }
+    fn make_shortest_time_driver_boxed() -> Box<dyn Driver> {
+        Box::new(ShortestTimeDriver::new())
+    }
+    fn make_adaptive_flow_driver_boxed() -> Box<dyn Driver> {
+        Box::new(AdaptiveFlowDriver::new())
+    }
+    fn make_default_driver_boxed() -> Box<dyn Driver> {
+        DriverFactory::make_shortest_dist_driver_boxed()
+    }
+    pub fn make_boxed_from_json(jobj: &JsonValue) -> Box<dyn Driver> {
+        match jobj.as_str() {
+            Some("ShortestDist") => DriverFactory::make_shortest_dist_driver_boxed(),
+            Some("ShortestTime") => DriverFactory::make_shortest_time_driver_boxed(),
+            Some("AdaptiveFlow") => DriverFactory::make_adaptive_flow_driver_boxed(),
+            _ => DriverFactory::make_default_driver_boxed(),
+        }
+    }
+}
