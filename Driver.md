@@ -1,6 +1,6 @@
 # Drivers
 
-All vehicle decision policies live under `src/drivers/` (`mod.rs`, `shortest_dist.rs`, `shortest_time.rs`, `adaptive_flow.rs`, `express_flow.rs`) and implement a decentralized per-car controller interface. Each car only observes its own state (`Car`), the simulation clock (`ts`), and static roundabout geometry (`RoundaboutSimSetting`); congestion is inferred locally from whether prior actions succeeded or were forced to `Action::Stop`.
+All vehicle decision policies live under `src/drivers/` (`mod.rs`, `state.rs`, `shortest_dist.rs`, `shortest_time.rs`, `adaptive_flow.rs`, `express_flow.rs`, `local_aware.rs`) and implement a decentralized per-car controller interface. By default, each car only observes its own state (`Car`), the simulation clock (`ts`), and static roundabout geometry (`RoundaboutSimSetting`). When `"observe-local-states": true` is enabled in the configuration (or applied via an overlay), the simulator additionally calls `driver.observe::<LocalState>(local_states)` each tick before `drive()`.
 
 ## Architecture & Factory Pattern
 
@@ -9,15 +9,24 @@ All vehicle decision policies live under `src/drivers/` (`mod.rs`, `shortest_dis
 ```rust
 pub trait Driver {
     fn init(&mut self, _car: &Car, _setting: &RoundaboutSimSetting) {}
+    fn observe<State: 'static>(&mut self, local_states: Vec<State>)
+    where
+        Self: Sized,
+    {
+        let mut slot = Some(local_states);
+        self.observe_any(&mut slot);
+    }
+    fn observe_any(&mut self, _states: &mut dyn Any) {}
     fn drive(&self, car: &Car, _ts: f32, setting: &RoundaboutSimSetting) -> Action;
     fn update(&mut self, _car: &Car, _ts: f32, _setting: &RoundaboutSimSetting) {}
 }
 ```
 
 - `init`: called once per car during `RoundaboutSim::new` before tick 0.
+- `observe<State>`: generic observation hook (default no-op via `observe_any`); invoked as `driver.observe::<LocalState>(local_states)` before `drive()` when `"observe-local-states": true`. `local_states` contains up to 6 deduplicated `LocalState` neighbors: closest front & behind on the car's own lane, plus closest front & behind on each adjacent lane if present.
 - `drive`: called every tick before collision resolution to choose the car's desired `Action` (`Straight`, `SWITCH_IN`, `SWITCH_OUT`, or `Stop`).
 - `update`: called every tick after collision resolution and `Car::update`, so `car.action` reflects the **granted** action (e.g., `Action::Stop` when a requested move was rejected).
-- `RoundaboutSim` stores drivers in a `HashMap<usize, Box<dyn Driver>>` keyed by `car.id`, keeping stateful drivers bound to their own cars across per-tick angular sorts and car completions.
+- `RoundaboutSim` stores drivers in a `HashMap<usize, Box<dyn Driver>>` keyed by `car.id`, keeping stateful drivers bound to their own cars across per-tick angular sorts and car completions. `impl Driver for Box<dyn Driver>` enables calling `driver.observe::<LocalState>(...)` directly on boxed trait objects.
 
 ### `DriverFactory` & JSON Selection
 
@@ -27,6 +36,7 @@ pub trait Driver {
 - `"ShortestTime"`
 - `"AdaptiveFlow"`
 - `"ExpressFlow"`
+- `"LocalAware"`
 
 `"driver"` can be set globally at the JSON root or overridden per car inside `"init"["<id>"]["driver"]`. Programmatically, `RoundaboutSim::from_json_with_driver` and `sim_run_with_driver` allow overriding the top-level driver without editing a scenario file.
 
@@ -94,6 +104,15 @@ pub trait Driver {
 #### Optimization Progression (`rand_3000_8_6..1.json`)
 
 `636.99s` (`AdaptiveFlow`) → `547.73s` (v1 flood+drain) → `509.32s` (tuned flood window) → `458.44s` (radial exit pipelining) → `446.32s` (startup lane-0 eviction) → `351.64s` (slow inner shortcuts) → `296.32s` (innermost-2 split + time-based eviction) → `263.20s` (balanced inner split) → **`247.19s`** (final wave/eviction tuning).
+
+### 5. `LocalAwareDriver` (`"LocalAware"`)
+
+`LocalAwareDriver` (`src/drivers/local_aware.rs`) implements `observe_any` to consume `Vec<LocalState>` when `"observe-local-states": true` (via `test_json_override/observe_local.json`), while falling back gracefully to `ExpressFlow`-equivalent blind behavior when observations are disabled.
+
+- **Open-gap switch prediction (`is_target_lane_open`)**: inspects neighbors on the target lane and avoids probing `SWITCH_IN`/`SWITCH_OUT` when a `Straight` neighbor behind within `[0, PI]` would trigger a `StraightFirst` collision — cutting switch rejections by **58pp** on `rand_300` (`94.6% → 36.6%`) and **25pp** on `rand_3000` (`77.8% → 52.5%`).
+- **Live density inference (`observed_lane_gap` & `is_lane_empty`)**: estimates angular spacing between observed `(Front, Behind)` neighbors to distinguish sparse lanes (`rand_30`, `rand_300`) from dense platoons (`rand_3000`). In sparse traffic it suppresses blind outer flooding and takes open geometric inner shortcuts (`rand_300`: `336.43s → 136.72s`, **2.46x faster**); in dense traffic it consolidates Wave 1 (`1,634` cars on lane 0) and reduces `rand_3000` `p95` finish time (`216.29s → 200.50s`).
+
+See [analysis.md](analysis.md) for the complete 40-run deterministic experiment matrix (all 5 drivers, with and without `observe-local-states`).
 
 ## Benchmark Comparison
 
