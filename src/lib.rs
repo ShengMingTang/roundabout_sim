@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 mod render;
 use crate::common::is_on_lane;
-pub use crate::render::render_run;
+pub use crate::render::{render_run, render_run_with_overlays};
 
 use json::JsonValue;
 use num_complex::Complex;
@@ -9,16 +9,17 @@ use ordered_float::OrderedFloat;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::PI;
-use std::fs;
 use std::rc::Rc;
 
 mod common;
 pub mod drivers;
+pub mod overlay;
 pub mod profile;
 pub mod setting;
 
 use common::{Action, Shared, THETA_ALLOW, unwrap_theta};
 pub use drivers::{Driver, DriverFactory, LocalState, NeighborRelation};
+pub use overlay::{apply_json_overlay, apply_json_overlays, load_json_with_overlays};
 pub use profile::{ActionCounts, SimProfile, TickSnapshot};
 pub use setting::RoundaboutSimSetting;
 use setting::SwitchPolicy;
@@ -139,12 +140,12 @@ impl RoundaboutSim {
     pub fn set_verbose(&mut self, verbose: bool) {
         self.verbose = verbose;
     }
-    pub fn from_json_with_driver(
+    pub fn from_json_with_overlays<S: AsRef<str>>(
         filename: &str,
+        overlays: &[S],
         driver_override: Option<&str>,
     ) -> Option<RoundaboutSim> {
-        let contents = fs::read_to_string(filename).expect("File not found");
-        let mut jobj = json::parse(&contents).expect("file format error");
+        let mut jobj = load_json_with_overlays(filename, overlays);
         if let Some(driver_name) = driver_override {
             jobj["driver"] = JsonValue::from(driver_name);
         }
@@ -152,7 +153,13 @@ impl RoundaboutSim {
         let sim = RoundaboutSim::new(settings, &jobj).expect("init cars format error");
         Some(sim)
     }
-    fn from_json(filename: &str) -> Option<RoundaboutSim> {
+    pub fn from_json_with_driver(
+        filename: &str,
+        driver_override: Option<&str>,
+    ) -> Option<RoundaboutSim> {
+        RoundaboutSim::from_json_with_overlays(filename, &[] as &[&str], driver_override)
+    }
+    pub fn from_json(filename: &str) -> Option<RoundaboutSim> {
         RoundaboutSim::from_json_with_driver(filename, None)
     }
     /**
@@ -540,8 +547,13 @@ impl RoundaboutSim {
     }
 }
 
-pub fn sim_run_with_driver(filename: &str, max_t: f32, driver_name: &str) -> Option<RoundaboutSim> {
-    let mut sim = RoundaboutSim::from_json_with_driver(filename, Some(driver_name))?;
+pub fn sim_run_with_overlays<S: AsRef<str>>(
+    filename: &str,
+    overlays: &[S],
+    max_t: f32,
+    driver_override: Option<&str>,
+) -> Option<RoundaboutSim> {
+    let mut sim = RoundaboutSim::from_json_with_overlays(filename, overlays, driver_override)?;
     let mut finished = false;
     while (sim.t < max_t || max_t < 0.0) && !finished {
         finished |= sim.update();
@@ -549,11 +561,10 @@ pub fn sim_run_with_driver(filename: &str, max_t: f32, driver_name: &str) -> Opt
     if finished { Some(sim) } else { None }
 }
 
+pub fn sim_run_with_driver(filename: &str, max_t: f32, driver_name: &str) -> Option<RoundaboutSim> {
+    sim_run_with_overlays(filename, &[] as &[&str], max_t, Some(driver_name))
+}
+
 pub fn sim_run(filename: &str, max_t: f32) -> Option<RoundaboutSim> {
-    let mut sim = RoundaboutSim::from_json(filename)?;
-    let mut finished = false;
-    while (sim.t < max_t || max_t < 0.0) && !finished {
-        finished |= sim.update();
-    }
-    if finished { Some(sim) } else { None }
+    sim_run_with_overlays(filename, &[] as &[&str], max_t, None)
 }

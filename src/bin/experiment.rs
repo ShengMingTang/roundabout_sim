@@ -14,6 +14,8 @@ struct ExperimentCase {
 struct ExperimentConfig {
     drivers: Vec<String>,
     cases: Vec<ExperimentCase>,
+    overlays: Vec<String>,
+    compare_observe: bool,
     wall_limit_secs: u64,
     json_out: Option<String>,
 }
@@ -21,6 +23,7 @@ struct ExperimentConfig {
 struct RunResult {
     case_name: String,
     driver: String,
+    observe_local: bool,
     completed_all: bool,
     aborted: bool,
     wall_ms: u128,
@@ -58,6 +61,8 @@ impl ExperimentConfig {
         let mut max_t: f32 = 3000.0;
         let mut wall_limit_secs: u64 = 45;
         let mut custom_paths: Vec<String> = Vec::new();
+        let mut overlays: Vec<String> = Vec::new();
+        let mut compare_observe = false;
         let mut json_out: Option<String> = None;
 
         let mut i = 1;
@@ -78,6 +83,14 @@ impl ExperimentConfig {
                 "--wall-limit" if i + 1 < args.len() => {
                     wall_limit_secs = args[i + 1].parse().expect("invalid --wall-limit");
                     i += 2;
+                }
+                "--override" if i + 1 < args.len() => {
+                    overlays.push(args[i + 1].clone());
+                    i += 2;
+                }
+                "--compare-observe" => {
+                    compare_observe = true;
+                    i += 1;
                 }
                 "--json" if i + 1 < args.len() => {
                     json_out = Some(args[i + 1].clone());
@@ -110,15 +123,23 @@ impl ExperimentConfig {
         Self {
             drivers,
             cases,
+            overlays,
+            compare_observe,
             wall_limit_secs,
             json_out,
         }
     }
 }
 
-fn run_single_case(case: &ExperimentCase, driver: &str, wall_limit: Duration) -> RunResult {
-    let mut sim = RoundaboutSim::from_json_with_driver(&case.path, Some(driver))
+fn run_single_case(
+    case: &ExperimentCase,
+    overlays: &[String],
+    driver: &str,
+    wall_limit: Duration,
+) -> RunResult {
+    let mut sim = RoundaboutSim::from_json_with_overlays(&case.path, overlays, Some(driver))
         .expect("failed to load scenario");
+    let observe_local = sim.setting.observe_local_states;
     sim.set_verbose(false);
     let start = Instant::now();
     let mut finished = false;
@@ -130,6 +151,7 @@ fn run_single_case(case: &ExperimentCase, driver: &str, wall_limit: Duration) ->
     RunResult {
         case_name: case.name.clone(),
         driver: driver.to_string(),
+        observe_local,
         completed_all,
         aborted,
         wall_ms: start.elapsed().as_millis(),
@@ -139,9 +161,10 @@ fn run_single_case(case: &ExperimentCase, driver: &str, wall_limit: Duration) ->
 
 fn print_results_table(results: &[RunResult]) {
     println!(
-        "{:<18} {:<13} {:<7} {:>10} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7}  {}",
+        "{:<18} {:<13} {:<4} {:<6} {:>10} {:>8} {:>7} {:>7} {:>7} {:>7} {:>7}  {}",
         "Case",
         "Driver",
+        "Obs",
         "Status",
         "Finished",
         "SimT",
@@ -152,9 +175,10 @@ fn print_results_table(results: &[RunResult]) {
         "Thru/s",
         "PeakLanes"
     );
-    println!("{}", "-".repeat(122));
+    println!("{}", "-".repeat(126));
     for r in results {
         let p = &r.profile;
+        let obs = if r.observe_local { "yes" } else { "no" };
         let status = if r.completed_all {
             "PASS"
         } else if r.aborted {
@@ -163,9 +187,10 @@ fn print_results_table(results: &[RunResult]) {
             "LIMIT"
         };
         println!(
-            "{:<18} {:<13} {:<7} {:>4}/{:<5} {:>8.2} {:>7.2} {:>7.4} {:>6.1}% {:>6.1}% {:>7.2}  {:?}",
+            "{:<18} {:<13} {:<4} {:<6} {:>4}/{:<5} {:>8.2} {:>7.2} {:>7.4} {:>6.1}% {:>6.1}% {:>7.2}  {:?}",
             r.case_name,
             r.driver,
+            obs,
             status,
             p.finish_times.len(),
             p.total_cars,
@@ -185,7 +210,15 @@ fn print_trajectory(result: &RunResult) {
     if snaps.is_empty() {
         return;
     }
-    println!("\nTrajectory [{} | {}]:", result.case_name, result.driver);
+    let obs = if result.observe_local {
+        "obs=on"
+    } else {
+        "obs=off"
+    };
+    println!(
+        "\nTrajectory [{} | {} | {}]:",
+        result.case_name, result.driver, obs
+    );
     let step = (snaps.len() / 6).max(1);
     for (idx, s) in snaps.iter().enumerate() {
         if idx % step == 0 || idx + 1 == snaps.len() {
@@ -208,6 +241,7 @@ fn write_json_report(results: &[RunResult], out_path: &str) {
         let _ = arr.push(object! {
             case: r.case_name.clone(),
             driver: r.driver.clone(),
+            observe_local_states: r.observe_local,
             completed_all: r.completed_all,
             aborted: r.aborted,
             wall_ms: r.wall_ms as u64,
@@ -221,10 +255,19 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     let cfg = ExperimentConfig::from_args(&args);
     let wall_limit = Duration::from_secs(cfg.wall_limit_secs);
+    let overlay_sets: Vec<Vec<String>> = if cfg.compare_observe {
+        let mut with_obs = cfg.overlays.clone();
+        with_obs.push("test_json_override/observe_local.json".to_string());
+        vec![cfg.overlays.clone(), with_obs]
+    } else {
+        vec![cfg.overlays.clone()]
+    };
     let mut results = Vec::new();
     for case in &cfg.cases {
         for driver in &cfg.drivers {
-            results.push(run_single_case(case, driver, wall_limit));
+            for overlays in &overlay_sets {
+                results.push(run_single_case(case, overlays, driver, wall_limit));
+            }
         }
     }
     print_results_table(&results);

@@ -4,8 +4,13 @@ use macroquad::prelude::*;
 use num_complex::Complex;
 use std::f32::consts::PI;
 
-pub async fn render_run(filename: &str, max_t: f32) -> Option<RoundaboutSim> {
-    let mut sim = RoundaboutSim::from_json(filename)?;
+pub async fn render_run_with_overlays<S: AsRef<str>>(
+    filename: &str,
+    overlays: &[S],
+    max_t: f32,
+    driver_override: Option<&str>,
+) -> Option<RoundaboutSim> {
+    let mut sim = RoundaboutSim::from_json_with_overlays(filename, overlays, driver_override)?;
     let mut finished = false;
     while (sim.t < max_t || max_t < 0.0) && !finished {
         finished |= sim.update();
@@ -14,6 +19,10 @@ pub async fn render_run(filename: &str, max_t: f32) -> Option<RoundaboutSim> {
         // TODO: delay such that simulation time is proportional to wall clock time
     }
     Some(sim)
+}
+
+pub async fn render_run(filename: &str, max_t: f32) -> Option<RoundaboutSim> {
+    render_run_with_overlays(filename, &[] as &[&str], max_t, None).await
 }
 
 fn render_update(sim: &RoundaboutSim) {
