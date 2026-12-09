@@ -21,11 +21,11 @@ impl Default for ExpressFlowConfig {
     fn default() -> Self {
         Self {
             exit_tol_factor: 0.95,
-            flood_min_vel: 0.48,
-            flood_cutoff_ts: 80.0,
+            flood_min_vel: 0.50,
+            flood_cutoff_ts: 65.0,
             lane0_evict_window_ts: 15.0,
-            lane0_evict_max_time: 25.0,
-            slow_inward_min_theta: 1.7,
+            lane0_evict_max_time: 20.0,
+            slow_inward_min_theta: 1.5,
             min_stay_before_evac: 25.0,
             stop_ema_alpha: 0.05,
             evac_stop_threshold: 0.98,
