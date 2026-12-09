@@ -1,6 +1,6 @@
 # Drivers
 
-All vehicle decision policies live in `src/drivers.rs` and implement a decentralized per-car controller interface. Each car only observes its own state (`Car`), the simulation clock (`ts`), and static roundabout geometry (`RoundaboutSimSetting`); congestion is inferred locally from whether prior actions succeeded or were forced to `Action::Stop`.
+All vehicle decision policies live under `src/drivers/` (`mod.rs`, `shortest_dist.rs`, `shortest_time.rs`, `adaptive_flow.rs`, `express_flow.rs`) and implement a decentralized per-car controller interface. Each car only observes its own state (`Car`), the simulation clock (`ts`), and static roundabout geometry (`RoundaboutSimSetting`); congestion is inferred locally from whether prior actions succeeded or were forced to `Action::Stop`.
 
 ## Architecture & Factory Pattern
 
@@ -26,6 +26,7 @@ pub trait Driver {
 - `"ShortestDist"` (default fallback when omitted or unknown)
 - `"ShortestTime"`
 - `"AdaptiveFlow"`
+- `"ExpressFlow"`
 
 `"driver"` can be set globally at the JSON root or overridden per car inside `"init"["<id>"]["driver"]`. Programmatically, `RoundaboutSim::from_json_with_driver` and `sim_run_with_driver` allow overriding the top-level driver without editing a scenario file.
 
@@ -77,6 +78,23 @@ pub trait Driver {
 - **Inner-lane evacuation**: lanes `2..5` drain outward into wider lane 1 within the first ~`100s` (versus `2,146` cars permanently trapped on lane 5 under `ShortestDistDriver`).
 - **Clear exit lane**: once initial lane-0 cars exit (~`t = 200s`), lane 0 remains at `0` active cars while lane 1 drains steadily at `~4.7–4.9 cars/s`, finishing all `3000/3000` cars at `t = 636.99` (and `t = 687.08` under `SwitchFirst`).
 
+### 4. `ExpressFlowDriver` (`"ExpressFlow"`)
+
+`ExpressFlowDriver` (`src/drivers/express_flow.rs`) builds on the lessons from `AdaptiveFlowDriver` to cut `test_jsons/rand_3000_8_6..1.json` completion time by **2.58x** (`636.99s -> 247.19s`) and `rand_3000_8_6..1_switch.json` by **3.32x** (`687.08s -> 207.13s`, matching the `207.14s` lane-0 physical lower bound).
+
+#### Additional Bottlenecks Solved Over `AdaptiveFlowDriver`
+
+| Bottleneck in `AdaptiveFlowDriver` | How `ExpressFlowDriver` Solves It |
+| --- | --- |
+| **Serial 1-by-1 exit blocking on lane 1** (`2,425` cars crammed on lane 1, each taking `0.8–5.0s` to cross `r=5->6`) | **Velocity-gated outer wave**: fast cars (`vel >= 0.50`, `ts < 65s`) flood onto lane 0 during the dense-platoon window, where exiting at `dst` takes `0.0s` instead of blocking lane 1. Under `SwitchFirst`, all cars flood directly to lane 0. |
+| **Slow initial lane-0 clearance (~`188s`)** caused by slow, far-destination cars starting on lane 0 | **Startup lane-0 eviction**: during `ts < 15s`, slow cars (`vel < 0.50`) on lane 0 with remaining lane-0 travel time `> 20s` step inward (`SWITCH_IN`), clearing Wave 1 twice as fast. |
+| **Long slow-car laps on outer lanes (`157s` on `r=5`)** | **Innermost-2 shortcut lanes**: slow cars (`vel < 0.50`, `rem > 1.5`) cruise in the innermost two lanes (`r = 1, 2`), where low `vel * MIN_UPDATE_TICK` keeps occupancy well below capacity and full laps take `31–45s`. |
+| **Inner-lane evacuation collapsing radial exit pipelining** | Defers inner-lane evacuation to severe deadlock only (`stop_ema >= 0.98` after `25s`), allowing slow cars to stay distributed across inner lanes and exit radially at `dst.arg()` in parallel. |
+
+#### Optimization Progression (`rand_3000_8_6..1.json`)
+
+`636.99s` (`AdaptiveFlow`) → `547.73s` (v1 flood+drain) → `509.32s` (tuned flood window) → `458.44s` (radial exit pipelining) → `446.32s` (startup lane-0 eviction) → `351.64s` (slow inner shortcuts) → `296.32s` (innermost-2 split + time-based eviction) → `263.20s` (balanced inner split) → **`247.19s`** (final wave/eviction tuning).
+
 ## Benchmark Comparison
 
 Measured in `--release` with `experiment --wall-limit 35` (`max_t = 3000.0`):
@@ -86,21 +104,25 @@ Measured in `--release` with `experiment --wall-limit 35` (`max_t = 3000.0`):
 | `rand_30_4_5..1` | `ShortestDist` | PASS | 30/30 | 62.55 | 0.0509 | 36.1% | 0.48 | `[5, 7, 15, 16, 9]` |
 | `rand_30_4_5..1` | `ShortestTime` | LIMIT | 25/30 | 3000.02 | 0.0605 | 27.4% | 0.01 | `[5, 11, 16, 15, 11]` |
 | `rand_30_4_5..1` | `AdaptiveFlow` | PASS | 30/30 | 67.14 | 0.0270 | 52.6% | 0.45 | `[5, 20, 15, 3, 3]` |
+| `rand_30_4_5..1` | `ExpressFlow` | PASS | 30/30 | 76.02 | 0.0203 | 45.6% | 0.39 | `[10, 16, 13, 4, 4]` |
 | `rand_300_8_5..1` | `ShortestDist` | PASS | 300/300 | 99.86 | 0.0130 | 66.4% | 3.00 | `[56, 87, 64, 133, 131]` |
 | `rand_300_8_5..1` | `ShortestTime` | LIMIT | 288/300 | 3000.09 | 0.0184 | 62.5% | 0.10 | `[56, 79, 113, 167, 86]` |
 | `rand_300_8_5..1` | `AdaptiveFlow` | PASS | 300/300 | 218.26 | 0.0120 | 80.2% | 1.37 | `[56, 207, 62, 73, 61]` |
+| `rand_300_8_5..1` | `ExpressFlow` | PASS | 300/300 | 336.43 | 0.0152 | 83.2% | 0.89 | `[79, 200, 69, 74, 61]` |
 | `rand_3000_8_6..1` | `ShortestDist` | LIMIT | 830/3000 | 1099.05 | 0.0109 | 98.4% | 0.76 | `[478, 532, 516, 562, 773, 2146]` |
 | `rand_3000_8_6..1` | `ShortestTime` | LIMIT | 685/3000 | 232.76 | 0.0101 | 83.1% | 2.94 | `[478, 1488, 569, 996, 1128, 534]` |
-| `rand_3000_8_6..1` | **`AdaptiveFlow`** | **PASS** | **3000/3000** | **636.99** | **0.0104** | **90.3%** | **4.71** | **`[478, 2440, 902, 639, 541, 534]`** |
+| `rand_3000_8_6..1` | `AdaptiveFlow` | PASS | 3000/3000 | 636.99 | 0.0104 | 90.3% | 4.71 | `[478, 2440, 902, 639, 541, 534]` |
+| `rand_3000_8_6..1` | **`ExpressFlow`** | **PASS** | **3000/3000** | **247.19** | **0.0109** | **69.2%** | **12.14** | **`[1332, 1071, 514, 534, 507, 534]`** |
 | `rand_3000_8_6..1_switch` | `ShortestDist` | LIMIT | 775/3000 | 346.36* | 0.0107 | 97.0% | 2.24 | `[478, 493, 517, 577, 539, 2201]` |
 | `rand_3000_8_6..1_switch` | `ShortestTime` | LIMIT | 639/3000 | 244.52 | 0.0100 | 73.1% | 2.61 | `[681, 1005, 799, 863, 1084, 644]` |
-| `rand_3000_8_6..1_switch` | **`AdaptiveFlow`** | **PASS** | **3000/3000** | **687.08** | **0.0106** | **89.4%** | **4.37** | **`[478, 2411, 527, 522, 508, 534]`** |
+| `rand_3000_8_6..1_switch` | `AdaptiveFlow` | PASS | 3000/3000 | 687.08 | 0.0106 | 89.4% | 4.37 | `[478, 2411, 527, 522, 508, 534]` |
+| `rand_3000_8_6..1_switch` | **`ExpressFlow`** | **PASS** | **3000/3000** | **207.13** | **0.0105** | **63.5%** | **14.48** | **`[2915, 546, 542, 564, 506, 534]`** |
 
 \* `rand_3000_8_6..1_switch | ShortestDist` measured with `--wall-limit 15` after fixing mid-switch continuation; it no longer aborts and instead hits inner-lane congestion (`2201` cars on lane 5).
 
 ## Adding a New Driver
 
-1. Define a standalone `struct <Name>Driver` and implement `Driver` in `src/drivers.rs`.
+1. Create `src/drivers/<name>.rs` with a standalone `struct <Name>Driver` implementing `Driver`.
 2. Call `if car.finished() { return Action::Stop; }` and `if let Some(a) = continue_in_progress_switch(car, setting) { return a; }` at the top of `drive()`.
-3. Add `fn make_<name>_driver_boxed() -> Box<dyn Driver>` on `DriverFactory` and register the JSON key in `DriverFactory::make_boxed_from_json`.
-4. Add unit/integration tests in `tests/` and benchmark via `cargo run --release --bin experiment -- --drivers <Name>,AdaptiveFlow`.
+3. Wire `mod <name>;`, add `fn make_<name>_driver_boxed() -> Box<dyn Driver>` on `DriverFactory`, and register the JSON key in `DriverFactory::make_boxed_from_json` in `src/drivers/mod.rs`.
+4. Add unit/integration tests in `tests/` and benchmark via `cargo run --release --bin experiment -- --drivers <Name>,ExpressFlow`.

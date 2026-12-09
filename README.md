@@ -41,7 +41,7 @@ Simulation of cars running on a multi-lane roundabout.
 - `n_inter`: number of evenly spaced entrances/exits (`0` is at `theta = 0`).
 - `r_lanes`: radii of each lane in strictly decreasing order; index `0` is the outermost (exit) lane.
 - `switch_policy`: `"StraightFirst"` (default) or `"SwitchFirst"`.
-- `driver` (optional, top-level or per-car inside `init`): `"ShortestDist"` (default), `"ShortestTime"`, or `"AdaptiveFlow"`. See [Driver.md](Driver.md) for driver design details and benchmarks.
+- `driver` (optional, top-level or per-car inside `init`): `"ShortestDist"` (default), `"ShortestTime"`, `"AdaptiveFlow"`, or `"ExpressFlow"`. See [Driver.md](Driver.md) for driver design details and benchmarks.
 - `tick`: maximum simulation step size.
 
 ## Running
@@ -73,7 +73,7 @@ cargo run --release --bin experiment
 
 # Custom drivers, time limits, scenarios, and JSON report export
 cargo run --release --bin experiment -- \
-  --drivers ShortestDist,ShortestTime,AdaptiveFlow \
+  --drivers ShortestDist,ShortestTime,AdaptiveFlow,ExpressFlow \
   --max-t 3000 --wall-limit 45 --json results.json \
   test_jsons/rand_3000_8_6..1.json
 ```
