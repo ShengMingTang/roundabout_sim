@@ -195,24 +195,27 @@ impl RoundaboutSim {
             }
         }
         // detect straight collision, happens to the same lane
-        let possible_straight_collision = |car_follow: &mut Car, car_precede: &Car| {
-            let time_to_collide = self.straight_collision(car_follow, car_precede);
-            if time_to_collide <= MIN_UPDATE_TICK {
-                car_follow.set_action(Action::Stop);
-                // println!("Car {} makes Car {} stop", car_follow.id, car_precede.id);
-                f32::MAX
-            } else {
-                time_to_collide
-            }
-        };
+        let possible_straight_collision =
+            |car_follow: &mut Car, car_precede: &Car, is_wrap: bool| {
+                let time_to_collide = self.straight_collision(car_follow, car_precede, is_wrap);
+                if time_to_collide <= MIN_UPDATE_TICK {
+                    car_follow.set_action(Action::Stop);
+                    // println!("Car {} makes Car {} stop", car_follow.id, car_precede.id);
+                    f32::MAX
+                } else {
+                    time_to_collide
+                }
+            };
         for same_lane in by_lane.values() {
             for (i, car_follow) in same_lane.iter().enumerate() {
                 if let Some(car_precede) = same_lane.get((i + 1) % same_lane.len())
                     && same_lane.len() > 1
                 {
+                    let is_wrap = i + 1 == same_lane.len();
                     let this_tick = possible_straight_collision(
                         &mut car_follow.borrow_mut(),
                         &car_precede.borrow(),
+                        is_wrap,
                     );
                     if this_tick < tick {
                         tick = this_tick;
@@ -428,7 +431,7 @@ impl RoundaboutSim {
         assuming @car_precede stays still, and @car_follow take straight action
         Check return value <= 0 as a signal to update @car_follow or not
     */
-    fn straight_collision(&self, car_follow: &Car, car_precede: &Car) -> f32 {
+    fn straight_collision(&self, car_follow: &Car, car_precede: &Car, is_wrap: bool) -> f32 {
         match car_follow.action {
             Action::Straight => {
                 assert_eq!(
@@ -436,7 +439,14 @@ impl RoundaboutSim {
                     "on the same lane but straight-straight collision called",
                 );
                 assert_ne!(car_follow.id, car_precede.id, "have the same id");
-                let margin_theta = unwrap_theta((car_precede.pos.fdiv(car_follow.pos)).arg());
+                let delta = (car_precede.pos.fdiv(car_follow.pos)).arg();
+                // When wrapping from the last to first car on a lane where all cars share
+                // the exact same angle, the trailing car is a full lap (2*PI) ahead, not 0.
+                let margin_theta = if is_wrap && delta == 0.0 {
+                    2.0 * PI
+                } else {
+                    unwrap_theta(delta)
+                };
                 let lane = car_follow.lane;
                 margin_theta * self.setting.r_lanes[lane] / car_follow.vel
             }
