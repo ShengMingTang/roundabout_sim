@@ -8,6 +8,7 @@ struct ExpressFlowConfig {
     flood_min_vel: f32,
     flood_cutoff_ts: f32,
     lane0_evict_window_ts: f32,
+    lane0_evict_max_time: f32,
     slow_inward_min_theta: f32,
     min_stay_before_evac: f32,
     stop_ema_alpha: f32,
@@ -20,10 +21,11 @@ impl Default for ExpressFlowConfig {
     fn default() -> Self {
         Self {
             exit_tol_factor: 0.95,
-            flood_min_vel: 0.42,
+            flood_min_vel: 0.44,
             flood_cutoff_ts: 90.0,
             lane0_evict_window_ts: 15.0,
-            slow_inward_min_theta: 2.2,
+            lane0_evict_max_time: 40.0,
+            slow_inward_min_theta: 2.0,
             min_stay_before_evac: 25.0,
             stop_ema_alpha: 0.05,
             evac_stop_threshold: 0.98,
@@ -70,6 +72,20 @@ impl ExpressFlowDriver {
         (car.dst / car.pos).arg().abs() <= tol
     }
 
+    fn slow_target_lane(&self, car: &Car, setting: &RoundaboutSimSetting) -> usize {
+        let n = setting.r_lanes.len();
+        if n <= 2 {
+            return n - 1;
+        }
+        // Pack slow cars into the innermost 2 shortcut lanes (r=1 for slowest, r=2 for moderate-slow).
+        let mid_vel = 0.2 + 0.55 * (self.cfg.flood_min_vel - 0.2);
+        if car.vel <= mid_vel {
+            n - 1
+        } else {
+            (n - 2).max(2)
+        }
+    }
+
     fn should_flood_out(&self, car: &Car, ts: f32, setting: &RoundaboutSimSetting) -> bool {
         if matches!(setting.switch_policy, SwitchPolicy::SwitchFirst) {
             return true;
@@ -77,33 +93,21 @@ impl ExpressFlowDriver {
         car.vel >= self.cfg.flood_min_vel && ts < self.cfg.flood_cutoff_ts
     }
 
-    fn slow_target_lane(&self, car: &Car, setting: &RoundaboutSimSetting) -> usize {
-        let n = setting.r_lanes.len();
-        if n <= 2 {
-            return n - 1;
-        }
-        // Spread slow cars across inner lanes (2..n-1) by speed so inner radius stays uncongested.
-        let frac = ((car.vel - 0.2) / (self.cfg.flood_min_vel - 0.2)).clamp(0.0, 1.0);
-        let span = (n - 1).saturating_sub(2);
-        let target = (n - 1) - ((frac * span as f32).round() as usize).min(span);
-        target.max(2).min(n - 1)
-    }
-
     fn desired_probe(&self, car: &Car, ts: f32, setting: &RoundaboutSimSetting) -> Option<Action> {
         if ts < self.cooldown_until {
             return None;
         }
         let n = setting.r_lanes.len();
-        if n <= 1 {
+        if n <= 1 || matches!(setting.switch_policy, SwitchPolicy::SwitchFirst) {
             return None;
         }
         let rem = unwrap_theta((car.dst / car.pos).arg());
 
         if car.lane == 0 {
-            if !matches!(setting.switch_policy, SwitchPolicy::SwitchFirst)
-                && ts < self.cfg.lane0_evict_window_ts
+            let lane0_time = setting.r_lanes[0] * rem / car.vel;
+            if ts < self.cfg.lane0_evict_window_ts
                 && car.vel < self.cfg.flood_min_vel
-                && rem > self.cfg.slow_inward_min_theta
+                && lane0_time > self.cfg.lane0_evict_max_time
             {
                 return Some(SWITCH_IN);
             }
@@ -118,11 +122,8 @@ impl ExpressFlowDriver {
             return Some(SWITCH_OUT);
         }
 
-        // Slow cars dive into speed-matched inner shortcut lanes while far from exit.
-        if !matches!(setting.switch_policy, SwitchPolicy::SwitchFirst)
-            && car.vel < self.cfg.flood_min_vel
-            && rem > self.cfg.slow_inward_min_theta
-        {
+        // Slow cars dive into innermost shortcut lanes (r=1, r=2) while far from exit.
+        if car.vel < self.cfg.flood_min_vel && rem > self.cfg.slow_inward_min_theta {
             let target = self.slow_target_lane(car, setting);
             if car.lane < target {
                 return Some(SWITCH_IN);
