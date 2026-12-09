@@ -18,13 +18,13 @@ impl Default for ExpressFlowConfig {
     fn default() -> Self {
         Self {
             exit_tol_factor: 0.95,
-            flood_min_vel: 0.40,
-            flood_cutoff_ts: 110.0,
-            min_stay_before_evac: 1.0,
-            stop_ema_alpha: 0.15,
-            evac_stop_threshold: 0.45,
-            base_probe_cooldown: 0.5,
-            max_probe_cooldown: 4.0,
+            flood_min_vel: 0.42,
+            flood_cutoff_ts: 90.0,
+            min_stay_before_evac: 25.0,
+            stop_ema_alpha: 0.05,
+            evac_stop_threshold: 0.98,
+            base_probe_cooldown: 1.0,
+            max_probe_cooldown: 6.0,
         }
     }
 }
