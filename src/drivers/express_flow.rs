@@ -21,11 +21,11 @@ impl Default for ExpressFlowConfig {
     fn default() -> Self {
         Self {
             exit_tol_factor: 0.95,
-            flood_min_vel: 0.44,
-            flood_cutoff_ts: 90.0,
+            flood_min_vel: 0.48,
+            flood_cutoff_ts: 80.0,
             lane0_evict_window_ts: 15.0,
-            lane0_evict_max_time: 40.0,
-            slow_inward_min_theta: 2.0,
+            lane0_evict_max_time: 25.0,
+            slow_inward_min_theta: 1.7,
             min_stay_before_evac: 25.0,
             stop_ema_alpha: 0.05,
             evac_stop_threshold: 0.98,
@@ -77,8 +77,8 @@ impl ExpressFlowDriver {
         if n <= 2 {
             return n - 1;
         }
-        // Pack slow cars into the innermost 2 shortcut lanes (r=1 for slowest, r=2 for moderate-slow).
-        let mid_vel = 0.2 + 0.55 * (self.cfg.flood_min_vel - 0.2);
+        // Pack slow cars into the innermost 2 shortcut lanes (r=1 for slowest, r=2 for upper-slow).
+        let mid_vel = 0.2 + 0.72 * (self.cfg.flood_min_vel - 0.2);
         if car.vel <= mid_vel {
             n - 1
         } else {
