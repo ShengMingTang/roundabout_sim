@@ -18,7 +18,7 @@ pub mod profile;
 pub mod setting;
 
 use common::{Action, Shared, THETA_ALLOW, unwrap_theta};
-pub use drivers::{Driver, DriverFactory};
+pub use drivers::{Driver, DriverFactory, LocalState, NeighborRelation};
 pub use profile::{ActionCounts, SimProfile, TickSnapshot};
 pub use setting::RoundaboutSimSetting;
 use setting::SwitchPolicy;
@@ -170,6 +170,22 @@ impl RoundaboutSim {
             lane_counts[lane] += 1;
             let same_lane = by_lane.entry(lane).or_insert(vec![]);
             same_lane.push(car.clone());
+        }
+        if setting.observe_local_states {
+            let num_lanes = setting.r_lanes.len();
+            for same_lane in by_lane.values() {
+                for (same_idx, car) in same_lane.iter().enumerate() {
+                    let (car_id, local_states) = {
+                        let car_ref = car.borrow();
+                        let states =
+                            Self::collect_local_states(&car_ref, same_idx, &by_lane, num_lanes);
+                        (car_ref.id, states)
+                    };
+                    if let Some(driver) = self.drivers.get_mut(&car_id) {
+                        driver.observe::<LocalState>(local_states);
+                    }
+                }
+            }
         }
         let mut tick = setting.tick;
         let mut requested_actions = Vec::with_capacity(self.cars.len());
@@ -425,6 +441,75 @@ impl RoundaboutSim {
         } else {
             false
         }
+    }
+    fn make_local_state(car: &Car, relation: NeighborRelation) -> LocalState {
+        LocalState {
+            lane: car.lane,
+            pos: car.pos,
+            vel: car.vel,
+            last_action: car.action,
+            relation,
+        }
+    }
+    /**
+        Collect observable LocalState entries for a car:
+        (a) closest car in front and closest car behind on the same lane (no repeats, excluding self)
+        (b) closest car in front and closest car behind on the two adjacent lanes if any (no repeats)
+    */
+    fn collect_local_states(
+        car: &Car,
+        same_idx: usize,
+        by_lane: &HashMap<usize, Vec<Shared<Car>>>,
+        num_lanes: usize,
+    ) -> Vec<LocalState> {
+        let mut states = Vec::with_capacity(6);
+        if let Some(same_lane) = by_lane.get(&car.lane) {
+            let len = same_lane.len();
+            if len == 2 {
+                let other = same_lane[(same_idx + 1) % 2].borrow();
+                let rel = if (other.pos / car.pos).arg() >= 0.0 {
+                    NeighborRelation::Front
+                } else {
+                    NeighborRelation::Behind
+                };
+                states.push(Self::make_local_state(&other, rel));
+            } else if len >= 3 {
+                let front = same_lane[(same_idx + 1) % len].borrow();
+                let behind = same_lane[(same_idx + len - 1) % len].borrow();
+                states.push(Self::make_local_state(&front, NeighborRelation::Front));
+                states.push(Self::make_local_state(&behind, NeighborRelation::Behind));
+            }
+        }
+        let theta = car.pos.arg();
+        let mut push_neighbor_lane = |adj_lane: usize| {
+            if let Some(other_lane) = by_lane.get(&adj_lane) {
+                let len = other_lane.len();
+                if len == 1 {
+                    let only = other_lane[0].borrow();
+                    let rel = if (only.pos / car.pos).arg() >= 0.0 {
+                        NeighborRelation::Front
+                    } else {
+                        NeighborRelation::Behind
+                    };
+                    states.push(Self::make_local_state(&only, rel));
+                } else if len >= 2 {
+                    let idx = other_lane.partition_point(|c| c.borrow().pos.arg() < theta);
+                    let front_idx = idx % len;
+                    let behind_idx = (idx + len - 1) % len;
+                    let front = other_lane[front_idx].borrow();
+                    let behind = other_lane[behind_idx].borrow();
+                    states.push(Self::make_local_state(&front, NeighborRelation::Front));
+                    states.push(Self::make_local_state(&behind, NeighborRelation::Behind));
+                }
+            }
+        };
+        if car.lane > 0 {
+            push_neighbor_lane(car.lane - 1);
+        }
+        if car.lane + 1 < num_lanes {
+            push_neighbor_lane(car.lane + 1);
+        }
+        states
     }
     /**
         returns the time for @car_follow to collide with @car_precede

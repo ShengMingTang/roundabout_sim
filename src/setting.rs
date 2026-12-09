@@ -14,7 +14,8 @@ pub struct RoundaboutSimSetting {
     pub r_lanes: Vec<f32>, // radius of each lane
     pub tick: f32,         // simulation update interval
     pub switch_policy: SwitchPolicy,
-    // TODO: may provide DriverFactory so that other does not need to know detail
+    pub observe_local_states: bool, // pass local neighbor states to Driver::observe
+                                    // TODO: may provide DriverFactory so that other does not need to know detail
 }
 
 impl Default for RoundaboutSimSetting {
@@ -24,6 +25,7 @@ impl Default for RoundaboutSimSetting {
             r_lanes: vec![1.0],
             tick: 0.1,
             switch_policy: SwitchPolicy::StraightFirst,
+            observe_local_states: false,
         }
     }
 }
@@ -34,7 +36,8 @@ impl RoundaboutSimSetting {
             n_inter: self.n_inter,
             tick: self.tick,
             r_lanes: self.r_lanes.clone(),
-            switch_policy: format!("{:?}", SwitchPolicy::StraightFirst),
+            switch_policy: format!("{:?}", self.switch_policy),
+            "observe-local-states": self.observe_local_states,
         }
     }
     pub fn gen_random(n_cars: usize, n_inter: usize, r_lanes: &[f32]) -> JsonValue {
@@ -110,6 +113,7 @@ impl RoundaboutSimSetting {
             } else {
                 RoundaboutSimSetting::default().switch_policy
             },
+            observe_local_states: jobj["observe-local-states"].as_bool().unwrap_or(false),
         };
         if ret.r_lanes.is_empty() {
             None
@@ -118,4 +122,3 @@ impl RoundaboutSimSetting {
         }
     }
 }
-

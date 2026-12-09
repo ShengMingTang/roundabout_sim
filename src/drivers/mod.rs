@@ -2,6 +2,7 @@ mod adaptive_flow;
 mod express_flow;
 mod shortest_dist;
 mod shortest_time;
+mod state;
 
 use crate::common::{Action, SWITCH_IN, SWITCH_OUT, is_on_lane};
 use crate::{Car, RoundaboutSimSetting};
@@ -10,6 +11,8 @@ use express_flow::ExpressFlowDriver;
 use json::JsonValue;
 use shortest_dist::ShortestDistDriver;
 use shortest_time::ShortestTimeDriver;
+pub use state::{LocalState, NeighborRelation};
+use std::any::Any;
 
 pub(crate) fn continue_in_progress_switch(
     car: &Car,
@@ -27,8 +30,31 @@ pub(crate) fn continue_in_progress_switch(
 
 pub trait Driver {
     fn init(&mut self, _car: &Car, _setting: &RoundaboutSimSetting) {}
+    fn observe<State: 'static>(&mut self, local_states: Vec<State>)
+    where
+        Self: Sized,
+    {
+        let mut slot = Some(local_states);
+        self.observe_any(&mut slot);
+    }
+    fn observe_any(&mut self, _states: &mut dyn Any) {}
     fn drive(&self, car: &Car, _ts: f32, setting: &RoundaboutSimSetting) -> Action;
     fn update(&mut self, _car: &Car, _ts: f32, _setting: &RoundaboutSimSetting) {}
+}
+
+impl Driver for Box<dyn Driver> {
+    fn init(&mut self, car: &Car, setting: &RoundaboutSimSetting) {
+        (**self).init(car, setting);
+    }
+    fn observe_any(&mut self, states: &mut dyn Any) {
+        (**self).observe_any(states);
+    }
+    fn drive(&self, car: &Car, ts: f32, setting: &RoundaboutSimSetting) -> Action {
+        (**self).drive(car, ts, setting)
+    }
+    fn update(&mut self, car: &Car, ts: f32, setting: &RoundaboutSimSetting) {
+        (**self).update(car, ts, setting);
+    }
 }
 
 pub struct DriverFactory {}
