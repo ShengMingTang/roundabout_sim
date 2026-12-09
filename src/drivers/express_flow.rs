@@ -1,5 +1,5 @@
 use super::{Driver, continue_in_progress_switch};
-use crate::common::{Action, SWITCH_OUT, is_on_lane};
+use crate::common::{Action, SWITCH_IN, SWITCH_OUT, is_on_lane, unwrap_theta};
 use crate::setting::SwitchPolicy;
 use crate::{Car, DIST_ALLOW, RoundaboutSimSetting};
 
@@ -7,6 +7,8 @@ struct ExpressFlowConfig {
     exit_tol_factor: f32,
     flood_min_vel: f32,
     flood_cutoff_ts: f32,
+    lane0_evict_window_ts: f32,
+    lane0_evict_min_theta: f32,
     min_stay_before_evac: f32,
     stop_ema_alpha: f32,
     evac_stop_threshold: f32,
@@ -20,6 +22,8 @@ impl Default for ExpressFlowConfig {
             exit_tol_factor: 0.95,
             flood_min_vel: 0.42,
             flood_cutoff_ts: 90.0,
+            lane0_evict_window_ts: 5.0,
+            lane0_evict_min_theta: 2.0,
             min_stay_before_evac: 25.0,
             stop_ema_alpha: 0.05,
             evac_stop_threshold: 0.98,
@@ -82,6 +86,14 @@ impl ExpressFlowDriver {
 
     fn decide_on_lane(&self, car: &Car, ts: f32, setting: &RoundaboutSimSetting) -> Action {
         if car.lane == 0 {
+            if !matches!(setting.switch_policy, SwitchPolicy::SwitchFirst)
+                && setting.r_lanes.len() > 1
+                && ts < self.cfg.lane0_evict_window_ts
+                && car.vel < self.cfg.flood_min_vel
+                && unwrap_theta((car.dst / car.pos).arg()) > self.cfg.lane0_evict_min_theta
+            {
+                return SWITCH_IN;
+            }
             return Action::Straight;
         }
         if self.is_exit_aligned(car, setting) {
