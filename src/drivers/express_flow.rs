@@ -8,7 +8,7 @@ struct ExpressFlowConfig {
     flood_min_vel: f32,
     flood_cutoff_ts: f32,
     lane0_evict_window_ts: f32,
-    lane0_evict_min_theta: f32,
+    slow_inward_min_theta: f32,
     min_stay_before_evac: f32,
     stop_ema_alpha: f32,
     evac_stop_threshold: f32,
@@ -22,13 +22,13 @@ impl Default for ExpressFlowConfig {
             exit_tol_factor: 0.95,
             flood_min_vel: 0.42,
             flood_cutoff_ts: 90.0,
-            lane0_evict_window_ts: 5.0,
-            lane0_evict_min_theta: 2.0,
+            lane0_evict_window_ts: 15.0,
+            slow_inward_min_theta: 2.2,
             min_stay_before_evac: 25.0,
             stop_ema_alpha: 0.05,
             evac_stop_threshold: 0.98,
-            base_probe_cooldown: 1.0,
-            max_probe_cooldown: 6.0,
+            base_probe_cooldown: 0.5,
+            max_probe_cooldown: 4.0,
         }
     }
 }
@@ -77,33 +77,69 @@ impl ExpressFlowDriver {
         car.vel >= self.cfg.flood_min_vel && ts < self.cfg.flood_cutoff_ts
     }
 
-    fn can_evac_probe(&self, car: &Car, ts: f32) -> bool {
-        car.lane >= 2
-            && ts >= self.cooldown_until
+    fn slow_target_lane(&self, car: &Car, setting: &RoundaboutSimSetting) -> usize {
+        let n = setting.r_lanes.len();
+        if n <= 2 {
+            return n - 1;
+        }
+        // Spread slow cars across inner lanes (2..n-1) by speed so inner radius stays uncongested.
+        let frac = ((car.vel - 0.2) / (self.cfg.flood_min_vel - 0.2)).clamp(0.0, 1.0);
+        let span = (n - 1).saturating_sub(2);
+        let target = (n - 1) - ((frac * span as f32).round() as usize).min(span);
+        target.max(2).min(n - 1)
+    }
+
+    fn desired_probe(&self, car: &Car, ts: f32, setting: &RoundaboutSimSetting) -> Option<Action> {
+        if ts < self.cooldown_until {
+            return None;
+        }
+        let n = setting.r_lanes.len();
+        if n <= 1 {
+            return None;
+        }
+        let rem = unwrap_theta((car.dst / car.pos).arg());
+
+        if car.lane == 0 {
+            if !matches!(setting.switch_policy, SwitchPolicy::SwitchFirst)
+                && ts < self.cfg.lane0_evict_window_ts
+                && car.vel < self.cfg.flood_min_vel
+                && rem > self.cfg.slow_inward_min_theta
+            {
+                return Some(SWITCH_IN);
+            }
+            return None;
+        }
+
+        // Deadlock safety evacuation on inner lanes.
+        if car.lane >= 2
             && ts - self.lane_enter_ts >= self.cfg.min_stay_before_evac
             && self.stop_ema >= self.cfg.evac_stop_threshold
+        {
+            return Some(SWITCH_OUT);
+        }
+
+        // Slow cars dive into speed-matched inner shortcut lanes while far from exit.
+        if !matches!(setting.switch_policy, SwitchPolicy::SwitchFirst)
+            && car.vel < self.cfg.flood_min_vel
+            && rem > self.cfg.slow_inward_min_theta
+        {
+            let target = self.slow_target_lane(car, setting);
+            if car.lane < target {
+                return Some(SWITCH_IN);
+            }
+        }
+        None
     }
 
     fn decide_on_lane(&self, car: &Car, ts: f32, setting: &RoundaboutSimSetting) -> Action {
-        if car.lane == 0 {
-            if !matches!(setting.switch_policy, SwitchPolicy::SwitchFirst)
-                && setting.r_lanes.len() > 1
-                && ts < self.cfg.lane0_evict_window_ts
-                && car.vel < self.cfg.flood_min_vel
-                && unwrap_theta((car.dst / car.pos).arg()) > self.cfg.lane0_evict_min_theta
-            {
-                return SWITCH_IN;
-            }
-            return Action::Straight;
-        }
-        if self.is_exit_aligned(car, setting) {
+        if car.lane > 0 && self.is_exit_aligned(car, setting) {
             return SWITCH_OUT;
         }
-        if self.should_flood_out(car, ts, setting) {
+        if car.lane > 0 && self.should_flood_out(car, ts, setting) {
             return SWITCH_OUT;
         }
-        if self.can_evac_probe(car, ts) {
-            return SWITCH_OUT;
+        if let Some(probe) = self.desired_probe(car, ts, setting) {
+            return probe;
         }
         Action::Straight
     }
@@ -134,7 +170,10 @@ impl Driver for ExpressFlowDriver {
         let on_lane = is_on_lane(&car.pos, r_lane);
         let at_exit = car.lane > 0 && self.is_exit_aligned(car, setting);
         let flooding = car.lane > 0 && self.should_flood_out(car, self.last_ts, setting);
-        let was_probe = on_lane && !at_exit && !flooding && self.can_evac_probe(car, self.last_ts);
+        let was_probe = on_lane
+            && !at_exit
+            && !flooding
+            && self.desired_probe(car, self.last_ts, setting).is_some();
 
         if dt > 0.0 {
             let stopped = matches!(car.action, Action::Stop);
