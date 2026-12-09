@@ -57,6 +57,7 @@ impl ExperimentConfig {
             "ShortestTime".to_string(),
             "AdaptiveFlow".to_string(),
             "ExpressFlow".to_string(),
+            "LocalAware".to_string(),
         ];
         let mut max_t: f32 = 3000.0;
         let mut wall_limit_secs: u64 = 45;

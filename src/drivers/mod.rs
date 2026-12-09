@@ -1,5 +1,6 @@
 mod adaptive_flow;
 mod express_flow;
+mod local_aware;
 mod shortest_dist;
 mod shortest_time;
 mod state;
@@ -9,6 +10,7 @@ use crate::{Car, RoundaboutSimSetting};
 use adaptive_flow::AdaptiveFlowDriver;
 use express_flow::ExpressFlowDriver;
 use json::JsonValue;
+use local_aware::LocalAwareDriver;
 use shortest_dist::ShortestDistDriver;
 use shortest_time::ShortestTimeDriver;
 pub use state::{LocalState, NeighborRelation};
@@ -72,6 +74,9 @@ impl DriverFactory {
     fn make_express_flow_driver_boxed() -> Box<dyn Driver> {
         Box::new(ExpressFlowDriver::new())
     }
+    fn make_local_aware_driver_boxed() -> Box<dyn Driver> {
+        Box::new(LocalAwareDriver::new())
+    }
     fn make_default_driver_boxed() -> Box<dyn Driver> {
         DriverFactory::make_shortest_dist_driver_boxed()
     }
@@ -81,6 +86,7 @@ impl DriverFactory {
             Some("ShortestTime") => DriverFactory::make_shortest_time_driver_boxed(),
             Some("AdaptiveFlow") => DriverFactory::make_adaptive_flow_driver_boxed(),
             Some("ExpressFlow") => DriverFactory::make_express_flow_driver_boxed(),
+            Some("LocalAware") => DriverFactory::make_local_aware_driver_boxed(),
             _ => DriverFactory::make_default_driver_boxed(),
         }
     }
