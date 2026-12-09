@@ -568,3 +568,59 @@ pub fn sim_run_with_driver(filename: &str, max_t: f32, driver_name: &str) -> Opt
 pub fn sim_run(filename: &str, max_t: f32) -> Option<RoundaboutSim> {
     sim_run_with_overlays(filename, &[] as &[&str], max_t, None)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_car(id: usize, lane: usize, r: f32, theta: f32) -> Shared<Car> {
+        Rc::new(RefCell::new(Car {
+            id,
+            pos: Complex::from_polar(r, theta),
+            vel: 1.0,
+            lane,
+            dst: Complex::from_polar(r, 0.0),
+            action: Action::Straight,
+        }))
+    }
+
+    #[test]
+    fn collect_local_states_dedups_and_respects_adjacent_lanes() {
+        let mut by_lane: HashMap<usize, Vec<Shared<Car>>> = HashMap::new();
+        // Lane 0 (outer neighbor of lane 1): 1 car -> must not repeat
+        by_lane.insert(0, vec![make_car(10, 0, 4.0, 0.5)]);
+        // Lane 1 (self lane): 2 cars -> must include only the other car once
+        let c_self = make_car(1, 1, 3.0, 0.0);
+        let c_same = make_car(2, 1, 3.0, 1.0);
+        by_lane.insert(1, vec![c_self.clone(), c_same]);
+        // Lane 2 (inner neighbor of lane 1): 3 cars -> closest front & behind across wrap
+        by_lane.insert(
+            2,
+            vec![
+                make_car(20, 2, 2.0, -2.5),
+                make_car(21, 2, 2.0, -0.2),
+                make_car(22, 2, 2.0, 0.3),
+            ],
+        );
+        // Lane 3 (non-adjacent to lane 1): must not be observed
+        by_lane.insert(3, vec![make_car(30, 3, 1.0, 0.1)]);
+
+        let states = RoundaboutSim::collect_local_states(&c_self.borrow(), 0, &by_lane, 4);
+        // 1 from lane 1 + 1 from lane 0 + 2 from lane 2 = 4 total, 0 from lane 3
+        assert_eq!(states.len(), 4);
+        assert_eq!(states.iter().filter(|s| s.lane == 0).count(), 1);
+        assert_eq!(states.iter().filter(|s| s.lane == 1).count(), 1);
+        assert_eq!(states.iter().filter(|s| s.lane == 2).count(), 2);
+        assert_eq!(states.iter().filter(|s| s.lane == 3).count(), 0);
+        let lane2_front = states
+            .iter()
+            .find(|s| s.lane == 2 && s.relation == NeighborRelation::Front)
+            .unwrap();
+        let lane2_behind = states
+            .iter()
+            .find(|s| s.lane == 2 && s.relation == NeighborRelation::Behind)
+            .unwrap();
+        assert!((lane2_front.pos.arg() - 0.3).abs() < 1e-5);
+        assert!((lane2_behind.pos.arg() - (-0.2)).abs() < 1e-5);
+    }
+}
